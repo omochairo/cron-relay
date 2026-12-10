@@ -37,6 +37,7 @@ jobs:
           #   53-origin-failover  navi のオリジン障害で待機系へ倒す (入力なし = 判定して倒す)
           #   51-delivery-freshness-monitor  navi の配信が止まっていないか (8 時間止まったら鳴らす)。約 2 時間毎
           #   52-asset-delivery-monitor      navi の HTML と指紋付きアセットが噛み合っているか。約 2 時間毎
+          #   95-rerun-runner-lost           自宅ランナーの通信断で落ちた run を再実行する。約 1 時間毎
           #
           # 51・52 を足した理由 (omochairo/amazon-navi-brain#273・2026-12-10): 監視先の schedule
           # (毎時) は cron 1 行あたり 1 日約 2 回しか起動しなくなった (9 月の実測 5〜8 回から悪化)。
@@ -46,6 +47,13 @@ jobs:
           # 実効 135 分になる。105 分なら 120 分目の中継で起こす。監視先の schedule も残っているので、
           # それが来た回は中継が見送るだけ (二重にならない)。
           # 最小間隔を持つので下の「一時停止」の対象にもなる (51・52 を disable すると中継も起こさない)。
+          #
+          # 95 を足した理由 (同じ #273・2026-12-10): 毎時の schedule が 1 日約 2 回になり、K8 の電源断で
+          # 落ちた run が半日拾われなくなった。amazon-home-ops は private だが、95 は NAS の
+          # self-hosted runner に固定 (GitHub ホストの分数を使わない) なので 15 分刻みでも分数は増えない。
+          # K8 が落ちていても起こせることが要る (K8 から dispatch すると、K8 が落ちた回を拾えない)。
+          # NAS が止まっている間は queued で待ち、concurrency で待ちは 1 本に潰れる。
+          # 45 分 = 中継の 15 分刻みで実効 60 分 (45 分目は 44 分と数えて見送る)。
           #
           # 90-heartbeat-check を間引く理由: amazon-home-ops は private なので、GitHub ホスト
           # runner の分数を消費する。run は数秒で終わるが 1 分に切り上げて数えられるため、
@@ -70,7 +78,8 @@ jobs:
           TARGETS='omochairo/amazon-home-ops 90-heartbeat-check.yml 780
           omochairo/amazon 53-origin-failover.yml 0
           omochairo/amazon 51-delivery-freshness-monitor.yml 105
-          omochairo/amazon 52-asset-delivery-monitor.yml 105'
+          omochairo/amazon 52-asset-delivery-monitor.yml 105
+          omochairo/amazon-home-ops 95-rerun-runner-lost.yml 45'
           now="$(date -u +%s)"
           failed=0
           while read -r repo wf min_gap; do
