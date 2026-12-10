@@ -35,6 +35,17 @@ jobs:
           # repo  workflow  最小間隔 (分。0 = 毎回起こす)
           #   90-heartbeat-check  自宅ワーカーの dead-man's switch。**約 12 時間毎に間引く** (schedule が本線)
           #   53-origin-failover  navi のオリジン障害で待機系へ倒す (入力なし = 判定して倒す)
+          #   51-delivery-freshness-monitor  navi の配信が止まっていないか (8 時間止まったら鳴らす)。約 2 時間毎
+          #   52-asset-delivery-monitor      navi の HTML と指紋付きアセットが噛み合っているか。約 2 時間毎
+          #
+          # 51・52 を足した理由 (omochairo/amazon-navi-brain#273・2026-12-10): 監視先の schedule
+          # (毎時) は cron 1 行あたり 1 日約 2 回しか起動しなくなった (9 月の実測 5〜8 回から悪化)。
+          # どちらも public の amazon で分数はかからないが、毎時までは要らない (51 の閾値は 8 時間、
+          # 52 の回帰ガードは頻度に依存しない) ので 2 時間毎にする。105 分にしているのは、この中継が
+          # 15 分刻みで起き、前回の run の作成から数えるため。120 分だと 119 分で 1 回見送って
+          # 実効 135 分になる。105 分なら 120 分目の中継で起こす。監視先の schedule も残っているので、
+          # それが来た回は中継が見送るだけ (二重にならない)。
+          # 最小間隔を持つので下の「一時停止」の対象にもなる (51・52 を disable すると中継も起こさない)。
           #
           # 90-heartbeat-check を間引く理由: amazon-home-ops は private なので、GitHub ホスト
           # runner の分数を消費する。run は数秒で終わるが 1 分に切り上げて数えられるため、
@@ -57,7 +68,9 @@ jobs:
           # 53-origin-failover は public の amazon で分数がかからないので 15 分毎のまま、一時停止の
           # 対象にもしない (誤って無効化されたら dispatch が失敗して relay が赤になる方がよい)。
           TARGETS='omochairo/amazon-home-ops 90-heartbeat-check.yml 780
-          omochairo/amazon 53-origin-failover.yml 0'
+          omochairo/amazon 53-origin-failover.yml 0
+          omochairo/amazon 51-delivery-freshness-monitor.yml 105
+          omochairo/amazon 52-asset-delivery-monitor.yml 105'
           now="$(date -u +%s)"
           failed=0
           while read -r repo wf min_gap; do
