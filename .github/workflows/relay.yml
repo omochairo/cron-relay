@@ -32,12 +32,13 @@ jobs:
             echo "::error::MONITOR_DISPATCH_PAT が未設定"
             exit 1
           fi
-          # repo  workflow  最小間隔 (分。0 = 毎回起こす)
+          # repo  workflow  最小間隔 (分。0 = 毎回起こす) か daily:時 (UTC。1 日 1 回)
           #   90-heartbeat-check  自宅ワーカーの dead-man's switch。**約 12 時間毎に間引く** (schedule が本線)
           #   53-origin-failover  navi のオリジン障害で待機系へ倒す (入力なし = 判定して倒す)
           #   51-delivery-freshness-monitor  navi の配信が止まっていないか (8 時間止まったら鳴らす)。約 2 時間毎
           #   52-asset-delivery-monitor      navi の HTML と指紋付きアセットが噛み合っているか。約 2 時間毎
           #   95-rerun-runner-lost           自宅ランナーの通信断で落ちた run を再実行する。約 1 時間毎
+          #   91-heartbeat-digest            毎朝のまとめの通知。23:00 UTC = 08:00 JST に 1 回
           #
           # 51・52 を足した理由 (omochairo/amazon-navi-brain#273・2026-12-10): 監視先の schedule
           # (毎時) は cron 1 行あたり 1 日約 2 回しか起動しなくなった (9 月の実測 5〜8 回から悪化)。
@@ -54,6 +55,13 @@ jobs:
           # K8 が落ちていても起こせることが要る (K8 から dispatch すると、K8 が落ちた回を拾えない)。
           # NAS が止まっている間は queued で待ち、concurrency で待ちは 1 本に潰れる。
           # 45 分 = 中継の 15 分刻みで実効 60 分 (45 分目は 44 分と数えて見送る)。
+          #
+          # 91 を足した理由 (omochairo/amazon-home-ops#445・2026-12-28): schedule が 3〜20 時間遅れ、
+          # 朝 8 時のまとめが 1 回も 8〜10 時に届かなかった。daily は「直近のその時刻 (境目) より後に、
+          # 成功か実行中・待ちの run があるか」で決める。「直近 N 時間」で数えると、遅れて来た昨日の
+          # schedule を今日の分と取り違える。失敗した run は数えないので、境目から 3 時間の間は
+          # 起こし直す。3 時間を過ぎたら監視先の schedule に任せる。
+          # run の一覧が読めないときは起こさない (通知なので、15 分毎に重ねて送るほうが困る)。
           #
           # 90-heartbeat-check を間引く理由: amazon-home-ops は private なので、GitHub ホスト
           # runner の分数を消費する。run は数秒で終わるが 1 分に切り上げて数えられるため、
@@ -79,17 +87,35 @@ jobs:
           omochairo/amazon 53-origin-failover.yml 0
           omochairo/amazon 51-delivery-freshness-monitor.yml 105
           omochairo/amazon 52-asset-delivery-monitor.yml 105
-          omochairo/amazon-home-ops 95-rerun-runner-lost.yml 45'
+          omochairo/amazon-home-ops 95-rerun-runner-lost.yml 45
+          omochairo/amazon-home-ops 91-heartbeat-digest.yml daily:23'
           now="$(date -u +%s)"
           failed=0
           while read -r repo wf min_gap; do
             [ -n "${repo}" ] || continue
-            if [ "${min_gap}" -gt 0 ]; then
+            if [ "${min_gap}" != 0 ]; then
               state="$(gh api "repos/${repo}/actions/workflows/${wf}" --jq '.state // empty' 2>/dev/null || true)"
               if [[ "${state}" == disabled* ]]; then
                 echo "skip ${wf}: 監視先の workflow が ${state} (一時停止中)"
                 continue
               fi
+            fi
+            if [[ "${min_gap}" == daily:* ]]; then
+              hour="${min_gap#daily:}"
+              since=$(( (now - 10#${hour} * 3600) % 86400 ))  # 境目からの秒数
+              if [ "${since}" -ge 10800 ]; then
+                echo "skip ${wf}: ${hour}:00 UTC から 3 時間を過ぎている"
+                continue
+              fi
+              edge="$(date -u -d "@$(( now - since ))" +%Y-%m-%dT%H:%M:%SZ)"
+              done_n="$(gh api --method GET "repos/${repo}/actions/workflows/${wf}/runs" \
+                -f "created=>=${edge}" -f per_page=100 \
+                --jq '[.workflow_runs[] | select(.status != "completed" or .conclusion == "success")] | length' 2>/dev/null || true)"
+              if [ "${done_n}" != 0 ]; then
+                echo "skip ${wf}: ${edge} より後の run ${done_n:-(読めない)} 本"
+                continue
+              fi
+            elif [ "${min_gap}" -gt 0 ]; then
               last="$(gh api "repos/${repo}/actions/workflows/${wf}/runs?per_page=1"                 --jq '.workflow_runs[0].created_at // empty' 2>/dev/null || true)"
               # 読めない値で $(( )) が構文エラーになると、ここでスクリプトごと終わって
               # 後続の監視も起こせなくなる。数値にできなければ起こす側に倒す。
