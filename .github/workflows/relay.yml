@@ -111,8 +111,12 @@ jobs:
               done_n="$(gh api --method GET "repos/${repo}/actions/workflows/${wf}/runs" \
                 -f "created=>=${edge}" -f per_page=100 \
                 --jq '[.workflow_runs[] | select(.status != "completed" or .conclusion == "success")] | length' 2>/dev/null || true)"
-              if [ "${done_n}" != 0 ]; then
-                echo "skip ${wf}: ${edge} より後の run ${done_n:-(読めない)} 本"
+              if ! [[ "${done_n}" =~ ^[0-9]+$ ]]; then
+                echo "::warning::skip ${wf}: run の一覧が読めない"
+                continue
+              fi
+              if [ "${done_n}" -gt 0 ]; then
+                echo "skip ${wf}: ${edge} より後の run ${done_n} 本"
                 continue
               fi
             elif [ "${min_gap}" -gt 0 ]; then
